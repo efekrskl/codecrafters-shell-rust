@@ -1,4 +1,5 @@
-use crate::parse::{OutputTarget};
+use crate::parse::OutputTarget;
+use crate::shell_io::Dest::{Stderr, Stdout};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::io::Write;
@@ -20,6 +21,13 @@ pub struct Redirs {
 }
 
 impl ShellIo {
+    pub fn new() -> Self {
+        Self {
+            out: Stdout,
+            err: Stderr,
+        }
+    }
+
     pub fn from_redirs(redirs: &Redirs) -> io::Result<Self> {
         Ok(Self {
             out: open_dest(&redirs.out)?,

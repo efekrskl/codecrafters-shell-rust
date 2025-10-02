@@ -1,4 +1,6 @@
+use crate::command::ParsedCommand;
 use crate::shell_io::Redirs;
+use crate::types::ShellResult;
 
 #[derive(PartialEq)]
 pub enum QuoteState {
@@ -14,6 +16,7 @@ pub enum OutputTarget {
     AppendFile(String),
 }
 
+// todo: maybe convert this to have double state split_unquoted_pipe
 pub fn parse_args(input: &str) -> Vec<String> {
     use QuoteState::*;
 
@@ -127,4 +130,63 @@ pub fn parse_target(mut tokens: Vec<String>) -> (Vec<String>, Redirs) {
     }
 
     (tokens, Redirs { out, err })
+}
+
+pub enum ParsedLine {
+    Single(ParsedCommand),
+    Pipeline(ParsedCommand, ParsedCommand),
+}
+
+pub fn parse_line(input: &str) -> ShellResult<Option<ParsedLine>> {
+    if let Some((left, right)) = split_unquoted_pipe(input) {
+        let Some(left_cmd) = ParsedCommand::from_input(&left)? else {
+            return Ok(None);
+        };
+        let Some(right_cmd) = ParsedCommand::from_input(&right)? else {
+            return Ok(None);
+        };
+
+        Ok(Some(ParsedLine::Pipeline(left_cmd, right_cmd)))
+    } else {
+        let Some(cmd) = ParsedCommand::from_input(input)? else {
+            return Ok(None);
+        };
+
+        Ok(Some(ParsedLine::Single(cmd)))
+    }
+}
+
+pub fn split_unquoted_pipe(input: &str) -> Option<(String, String)> {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for (i, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+
+        match ch {
+            '\\' if !in_single => {
+                escaped = true;
+            }
+            '\'' if !in_double => {
+                in_single = !in_single;
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+            }
+            '|' if !in_single && !in_double => {
+                let (left, right_with_pipe) = input.split_at(i);
+
+                let right = &right_with_pipe[1..];
+
+                return Some((left.trim().to_string(), right.trim().to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    None
 }

@@ -5,8 +5,8 @@ use crate::types::{ShellCommand, ShellResult};
 use std::{env, process};
 
 pub struct ParsedCommand {
-    command: String,
-    args: Vec<String>,
+    pub command: String,
+    pub args: Vec<String>,
     redirs: Redirs,
 }
 
