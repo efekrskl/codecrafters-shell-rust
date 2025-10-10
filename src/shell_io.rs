@@ -15,6 +15,7 @@ pub struct ShellIo {
     err: Dest,
 }
 
+#[derive(Debug)]
 pub struct Redirs {
     pub out: OutputTarget,
     pub err: OutputTarget,

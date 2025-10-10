@@ -1,29 +1,145 @@
 use crate::command::ParsedCommand;
 use crate::types::ShellResult;
+use nix::libc::dup2;
+use nix::sys::wait::waitpid;
+use nix::unistd::{close, fork, pipe, ForkResult, Pid};
 use rustyline::completion::Pair;
+use std::fs::File;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs, io};
 
-pub fn execute_pipeline(left: &ParsedCommand, right: &ParsedCommand) -> ShellResult<()> {
-    let mut left_process = Command::new(&left.command)
-        .args(&left.args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()?;
-    let left_stdout = left_process.stdout.take().ok_or_else(|| io::Error::new(io::ErrorKind::Other, "failed to capture left stdout"))?;
+enum Handle {
+    Proc(std::process::Child),
+    Pid(Pid),
+}
 
-    let mut right_process = Command::new(&right.command)
-        .args(&right.args)
-        .stdin(left_stdout)
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()?;
+fn ioerr(err: nix::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, err)
+}
 
-    right_process.wait()?;
-    left_process.wait()?;
+fn run_builtin_process(cmd: &ParsedCommand) -> i32 {
+    if cmd.execute(None).is_ok() {
+        0
+    } else {
+        1
+    }
+}
+
+fn run_builtin_child(
+    cmd: &ParsedCommand,
+    stdin_fd: RawFd,
+    stdout_fd: RawFd,
+    stderr_fd: RawFd,
+) -> ! {
+    unsafe {
+        let _ = dup2(stdin_fd, 0);
+        let _ = dup2(stdout_fd, 1);
+        let _ = dup2(stderr_fd, 2);
+
+        if stdin_fd != 0 {
+            let _ = close(stdin_fd);
+        }
+        if stdout_fd != 1 {
+            let _ = close(stdout_fd);
+        }
+        if stderr_fd != 2 {
+            let _ = close(stderr_fd);
+        }
+
+        let code = run_builtin_process(cmd);
+
+        libc::_exit(code);
+    }
+}
+
+fn wait_handle(handle: Handle) -> io::Result<()> {
+    match handle {
+        Handle::Proc(mut child) => {
+            let _ = child.wait()?;
+        }
+        Handle::Pid(pid) => {
+            let _ = waitpid(pid, None).map_err(ioerr)?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn execute_multi_pipeline(cmds: Vec<ParsedCommand>) -> ShellResult<()> {
+    let mut prev_r: Option<OwnedFd> = None;
+    let mut handles: Vec<Handle> = Vec::with_capacity(cmds.len());
+
+    for (i, cmd) in cmds.iter().enumerate() {
+        let is_last = cmds.len() == i + 1;
+
+        let (next_r, next_w) = if !is_last {
+            let (r, w) = pipe().map_err(ioerr)?;
+
+            (Some(r), Some(w))
+        } else {
+            (None, None)
+        };
+
+        let stdin_stdio = match &prev_r {
+            Some(r) => Stdio::from(File::from(r.try_clone()?)),
+            None => Stdio::inherit(),
+        };
+        let stdout_stdio = match &next_w {
+            Some(w) => Stdio::from(File::from(w.try_clone()?)),
+            None => Stdio::inherit(),
+        };
+
+        let handle: Handle = if cmd.is_builtin() {
+            match unsafe { fork() }.map_err(ioerr)? {
+                ForkResult::Child => unsafe {
+                    if let Some(r) = &prev_r {
+                        dup2(r.as_raw_fd(), 0);
+                    }
+                    if let Some(w) = &next_w {
+                        dup2(w.as_raw_fd(), 1);
+                    }
+
+                    drop(prev_r);
+                    drop(next_r);
+                    drop(next_w);
+
+                    run_builtin_child(cmd, 0, 1, 2);
+                }
+                ForkResult::Parent { child } => Handle::Pid(child),
+            }
+        } else {
+            let proc = Command::new(&cmd.command)
+                .args(&cmd.args)
+                .stdin(stdin_stdio)
+                .stdout(stdout_stdio)
+                .stderr(Stdio::inherit())
+                .spawn()
+                .map(Handle::Proc)?;
+
+            proc
+        };
+
+        if let Some(w) = next_w {
+            drop(w);
+        }
+        if let Some(r) = prev_r.take() {
+            drop(r);
+        }
+        prev_r = next_r;
+
+        handles.push(handle);
+    }
+
+    if let Some(r) = prev_r.take() {
+        drop(r);
+    }
+
+    for h in handles.into_iter().rev() {
+        let _ = wait_handle(h)?;
+    }
 
     Ok(())
 }

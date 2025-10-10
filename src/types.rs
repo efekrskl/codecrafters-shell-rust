@@ -7,6 +7,7 @@ pub enum ShellCommand {
     Type,
     Pwd,
     Cd,
+    History,
     Unknown,
 }
 
@@ -22,6 +23,7 @@ impl FromStr for ShellCommand {
             "type" => Ok(ShellCommand::Type),
             "cd" => Ok(ShellCommand::Cd),
             "pwd" => Ok(ShellCommand::Pwd),
+            "history" => Ok(ShellCommand::History),
             _ => Ok(ShellCommand::Unknown),
         }
     }

@@ -16,7 +16,6 @@ pub enum OutputTarget {
     AppendFile(String),
 }
 
-// todo: maybe convert this to have double state split_unquoted_pipe
 pub fn parse_args(input: &str) -> Vec<String> {
     use QuoteState::*;
 
@@ -134,59 +133,76 @@ pub fn parse_target(mut tokens: Vec<String>) -> (Vec<String>, Redirs) {
 
 pub enum ParsedLine {
     Single(ParsedCommand),
-    Pipeline(ParsedCommand, ParsedCommand),
+    MultiPipeline(Vec<ParsedCommand>),
 }
 
-pub fn parse_line(input: &str) -> ShellResult<Option<ParsedLine>> {
-    if let Some((left, right)) = split_unquoted_pipe(input) {
-        let Some(left_cmd) = ParsedCommand::from_input(&left)? else {
-            return Ok(None);
-        };
-        let Some(right_cmd) = ParsedCommand::from_input(&right)? else {
-            return Ok(None);
-        };
 
-        Ok(Some(ParsedLine::Pipeline(left_cmd, right_cmd)))
-    } else {
+pub fn parse_multi_pipes(input: &str) -> ShellResult<Option<ParsedLine>> {
+    let pipes = split_multiple_pipes(input);
+
+    if pipes.len() == 1 {
         let Some(cmd) = ParsedCommand::from_input(input)? else {
             return Ok(None);
         };
 
         Ok(Some(ParsedLine::Single(cmd)))
+    } else {
+        let cmds = pipes
+            .iter()
+            .map(|pipe| ParsedCommand::from_input(pipe)?.ok_or_else(|| "Unknown command".into()))
+            .collect::<Result<Vec<ParsedCommand>, Box<dyn std::error::Error>>>()?;
+
+        Ok(Some(ParsedLine::MultiPipeline(cmds)))
     }
 }
 
-pub fn split_unquoted_pipe(input: &str) -> Option<(String, String)> {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
+pub fn split_multiple_pipes(input: &str) -> Vec<String> {
+    use QuoteState::*;
 
-    for (i, ch) in input.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
+    let mut chars = input.chars().peekable();
+    let mut pipes: Vec<String> = Vec::new();
+    let mut current_pipe = String::new();
+    let mut current_state = NoQuote;
 
-        match ch {
-            '\\' if !in_single => {
-                escaped = true;
+    while let Some(c) = chars.next() {
+        match (c, &current_state) {
+            ('\'', NoQuote) => {
+                current_state = InSingleQuote;
+                current_pipe.push(c);
+                continue;
             }
-            '\'' if !in_double => {
-                in_single = !in_single;
+            ('\'', InSingleQuote) => {
+                current_state = NoQuote;
+                current_pipe.push(c);
+                continue;
             }
-            '"' if !in_single => {
-                in_double = !in_double;
+            ('"', NoQuote) => {
+                current_state = InDoubleQuote;
+                current_pipe.push(c);
+                continue;
             }
-            '|' if !in_single && !in_double => {
-                let (left, right_with_pipe) = input.split_at(i);
+            ('"', InDoubleQuote) => {
+                current_state = NoQuote;
+                current_pipe.push(c);
+                continue;
+            }
+            ('|', NoQuote) => {
+                // todo: can we remove clone()?
+                pipes.push(current_pipe.trim().to_string());
+                current_pipe.clear();
 
-                let right = &right_with_pipe[1..];
-
-                return Some((left.trim().to_string(), right.trim().to_string()));
+                continue;
             }
-            _ => {}
+            _ => {
+                current_pipe.push(c);
+                continue;
+            }
         }
     }
 
-    None
+    if !current_pipe.is_empty() {
+        pipes.push(current_pipe.trim().to_string());
+    }
+
+    pipes
 }

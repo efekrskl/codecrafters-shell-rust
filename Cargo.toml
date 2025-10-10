@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rustyline = "17.0.1"
+nix = { version = "0.30.1", features = ["process"] }
+libc = "0.2.176"
